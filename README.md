@@ -106,20 +106,27 @@ Native device gestures and actual Paseo client acceptance require a live check.
 
 ### Check Paseo 0.21.1 offline
 
-Use the trusted 0.21.1 CLI package. Set `PASEO_PACKAGES` to its
-`node_modules/@getpaseo` directory. After the build, run the first command
-on this checkout. For the second command, set `EXTRACTED_PACKAGE` to the
-directory of your own extracted and rebuilt npm package.
+Use a Git checkout, Node.js 22.16 or later, npm 10.9.9 and local Chromium.
+The checkout has two independent locks. The private test project in
+`tests/cli` pins the official CLI to 0.21.1 and overrides its Zod dependency
+and SDK peer to 4.6.7. This change applies only to the test project.
+It does not update a Paseo installation.
+
+With the locked packages in the npm cache, run these commands from the root.
+For the first download, omit `--offline` from the two install commands.
 
 ```sh
-node --import tsx tests/paseo.mjs "$PASEO_PACKAGES"
-node --import tsx tests/paseo.mjs "$PASEO_PACKAGES" "$EXTRACTED_PACKAGE"
+npm ci --offline --ignore-scripts --no-audit --no-fund
+npm ci --prefix tests/cli --offline --ignore-scripts --no-audit --no-fund
+sh tests/cli/check.sh
 ```
 
-The first command also checks the source against the 0.21.1 SDK types.
-Both commands check the manifest, compile both entrypoints and run the
-compiled server with synthetic files and a mock workspace. They do not
-connect to a daemon. The standard type check uses the 0.10.2 SDK.
+The script checks the CLI version, dependency trees, both SDK type checks
+and the archive contents. It runs the official compiler, lifecycle handlers
+and RPC code on the checkout and the extracted package after an offline
+production rebuild. Chromium uses the compiled client and server, a synthetic
+workspace and a test adapter for native UI. Playwright handles requests in
+memory. No daemon is needed. The archive and logs stay in `output/`.
 
 ## Dependencies
 
