@@ -6,9 +6,9 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import { documentLinks } from '../shared/links';
-import { columnLabel } from '../shared/contracts';
+import { columnLabel, limits, listFiles, readPreview } from '../shared/contracts';
 import { readDocument, discoverFiles } from '../server/files';
-import { previewFile } from '../server/preview';
+import { previewFile, stopReaders } from '../server/preview';
 import { parseDocument } from '../server/reader';
 import { checkZip } from '../server/zip';
 import { wordFixture, workbookFixture, writeFixtures } from './fixtures';
@@ -123,5 +123,101 @@ test('completed turns append preview cards without replacing chat and resolve ne
     await hook!({ ...event, outcome: { kind: 'canceled', reason: 'test' } }, { paseo, signal: new AbortController().signal });
     assert.equal(appended.length, 1);
     await cleanup();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('file and parser failures keep host paths and internal details out of previews', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'office-errors-'));
+  try {
+    await assert.rejects(previewFile(root, 'missing.docx', first), /^Error: This file is unavailable/);
+    const empty = await new JSZip().generateAsync({ type: 'nodebuffer' });
+    await writeFile(path.join(root, 'empty.docx'), empty);
+    await assert.rejects(previewFile(root, 'empty.docx', first), /^Error: The document could not be read/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('preview slots cover pending reads, cancellation and retries', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'office-slots-'));
+  try {
+    await writeFile(path.join(root, 'sample.docx'), await wordFixture());
+    const read = () => previewFile(root, 'sample.docx', first);
+    const pending = Promise.allSettled([read(), read(), previewFile(root, 'missing.docx', first)]);
+    stopReaders();
+    const results = await pending;
+    assert.deepEqual(results.map(r => r.status === 'rejected' ? r.reason.message : 'opened'), [
+      'The document reader stopped. Please try again.',
+      'The document reader stopped. Please try again.',
+      'Two previews are opening. Please try again in a moment.',
+    ]);
+    const pair = await Promise.all([read(), read()]);
+    assert(pair.every(result => result.kind === 'document'));
+    assert.equal((await read()).kind, 'document');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('a single long Word run reports truncation at the text limit', async () => {
+  const zip = await JSZip.loadAsync(await wordFixture());
+  const xml = await zip.file('word/document.xml')!.async('string');
+  for (const extra of [0, 1]) {
+    const text = 'a'.repeat(limits.text + extra);
+    zip.file('word/document.xml', xml.replace(/<w:body>[\s\S]*<\/w:body>/, `<w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body>`));
+    const result = await parseDocument(await zip.generateAsync({ type: 'nodebuffer' }), 'long.docx', first);
+    assert(result.kind === 'document');
+    const block = result.blocks[0];
+    assert(block?.kind === 'paragraph');
+    assert.equal(block.runs[0]?.text.length, limits.text);
+    assert.equal(result.warnings.some(w => w.includes('shortened')), extra > 0);
+  }
+});
+
+test('discovery reports depth and file limits and skips directory links', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'office-list-'));
+  try {
+    const nested = path.join(root, 'a/b/c/d/e');
+    await mkdir(path.join(nested, 'f'), { recursive: true });
+    await writeFile(path.join(nested, 'visible.xlsx'), '');
+    await writeFile(path.join(nested, 'f/deep.xlsx'), '');
+    await symlink(nested, path.join(root, 'alias'), 'dir');
+    assert.deepEqual(await discoverFiles(root), {
+      paths: [path.relative(root, path.join(nested, 'visible.xlsx'))], truncated: true,
+    });
+    for (let i = 0; i < 201; i++) await writeFile(path.join(root, `${i}.xls`), '');
+    const list = await discoverFiles(root);
+    assert.equal(list.paths.length, 200);
+    assert.equal(list.truncated, true);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Excel displays saved date, rounded value and cached formula without recalculation', async () => {
+  const workbook = XLSX.utils.book_new();
+  const sheet: XLSX.WorkSheet = {
+    A1: { t: 'n', v: 45292.5, z: 'yyyy-mm-dd hh:mm' },
+    B1: { t: 'n', v: 12.346, z: '0.00' },
+    C1: { t: 'n', v: 7, f: '1+1' },
+    '!ref': 'A1:C1',
+  };
+  XLSX.utils.book_append_sheet(workbook, sheet, 'Saved');
+  const bytes = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+  const result = await parseDocument(bytes, 'saved.xlsx', first);
+  assert(result.kind === 'workbook');
+  assert.deepEqual(result.rows[0], ['2024-01-01 12:00', '12.35', '7']);
+});
+
+test('RPC contracts enforce selection bounds and validate real list and preview results', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'office-contract-'));
+  try {
+    const input = { workspaceId: 'synthetic', path: 'report.xlsx' };
+    const request = readPreview.input.parse(input);
+    assert.deepEqual(request, { ...input, ...first });
+    for (const invalid of [{ workspaceId: '' }, { path: '' }, { path: 'x'.repeat(4097) },
+      { sheet: 100 }, { rowStart: -1 }, { rowStart: limits.rows }, { columnStart: limits.columns }, { sheet: 0.5 }]) {
+      assert.equal(readPreview.input.safeParse({ ...input, ...invalid }).success, false);
+    }
+    await writeFile(path.join(root, input.path), workbookFixture());
+    assert.deepEqual(listFiles.output.parse(await discoverFiles(root)), { paths: [input.path], truncated: false });
+    const result = await previewFile(root, request.path, request);
+    assert.equal(readPreview.output.parse(result).kind, 'workbook');
+    assert.equal(readPreview.output.safeParse({ ...result, rows: [[false]] }).success, false);
+    await assert.rejects(previewFile(root, input.path, { ...first, sheet: 2 }), /no longer available/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

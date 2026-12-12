@@ -2,6 +2,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import mammoth from 'mammoth';
 import { parseFragment } from 'parse5';
 import * as XLSX from 'xlsx';
+import { PreviewError, previewMessage } from './errors';
 import type { Block, Preview, Run, Selection } from '../shared/contracts';
 import { limits } from '../shared/limits';
 import { checkZip } from './zip';
@@ -29,7 +30,9 @@ async function word(buffer: Buffer, name: string): Promise<Preview> {
   function runs(node: HtmlNode, style: Omit<Run, 'text'> = {}, depth = 0): Run[] {
     if (depth > 50 || textLength >= limits.text) { truncated = true; return []; }
     if (node.nodeName === '#text') {
-      const text = (node.value ?? '').slice(0, limits.text - textLength);
+      const value = node.value ?? '';
+      const text = value.slice(0, limits.text - textLength);
+      if (text.length < value.length) truncated = true;
       textLength += text.length;
       return [{ text, ...style }];
     }
@@ -78,8 +81,8 @@ async function word(buffer: Buffer, name: string): Promise<Preview> {
 function spreadsheet(buffer: Buffer, name: string, selection: Selection): Preview {
   const workbook = XLSX.read(buffer, { type: 'buffer', sheetRows: limits.rows + 1, cellHTML: false, cellStyles: false, bookVBA: false, cellFormula: true });
   const sheets = workbook.SheetNames.filter((_, index) => !workbook.Workbook?.Sheets?.[index]?.Hidden).slice(0, 100);
-  if (!sheets.length) throw new Error('This workbook has no visible sheets.');
-  if (selection.sheet >= sheets.length) throw new Error('This worksheet is no longer available. Reopen the workbook.');
+  if (!sheets.length) throw new PreviewError('This workbook has no visible sheets.');
+  if (selection.sheet >= sheets.length) throw new PreviewError('This worksheet is no longer available. Reopen the workbook.');
   const sheet = workbook.Sheets[sheets[selection.sheet]!]!;
   const range = XLSX.utils.decode_range(sheet['!fullref'] ?? sheet['!ref'] ?? 'A1');
   const totalRows = sheet['!ref'] ? Math.min(range.e.r + 1, limits.rows) : 0;
@@ -115,13 +118,13 @@ function spreadsheet(buffer: Buffer, name: string, selection: Selection): Previe
 
 export async function parseDocument(buffer: Buffer, name: string, selection: Selection): Promise<Preview> {
   const zipped = buffer[0] === 0x50 && buffer[1] === 0x4b;
-  if (/\.(docx|xlsx)$/i.test(name) && !zipped) throw new Error('This file is damaged, encrypted or is not the expected Office format.');
-  if (/\.xls$/i.test(name) && !(buffer.subarray(0, 8).equals(Buffer.from('d0cf11e0a1b11ae1', 'hex')))) throw new Error('This file is not a supported binary Excel workbook.');
+  if (/\.(docx|xlsx)$/i.test(name) && !zipped) throw new PreviewError('This file is damaged, encrypted or is not the expected Office format.');
+  if (/\.xls$/i.test(name) && !(buffer.subarray(0, 8).equals(Buffer.from('d0cf11e0a1b11ae1', 'hex')))) throw new PreviewError('This file is not a supported binary Excel workbook.');
   if (zipped) await checkZip(buffer);
   return /\.docx$/i.test(name) ? word(buffer, name) : spreadsheet(buffer, name, selection);
 }
 if (parentPort && workerData) {
   parseDocument(Buffer.from(workerData.bytes), workerData.name, workerData.selection)
     .then(preview => parentPort!.postMessage({ preview }))
-    .catch(error => parentPort!.postMessage({ error: error instanceof Error ? error.message : 'The document could not be read.' }));
+    .catch(error => parentPort!.postMessage({ error: previewMessage(error, 'The document could not be read.') }));
 }
