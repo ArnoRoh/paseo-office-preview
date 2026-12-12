@@ -5,7 +5,7 @@ Uses native Paseo UI on desktop, web, iOS and Android. The source files remain u
 
 ## Install
 
-Requires Paseo **0.10.2 or 0.11.x** on the host and client, Node.js 22+, and npm.
+Requires Paseo **0.10.2 through 0.11.x, or 0.21.1** on the host and client, Node.js 22+, and npm.
 Enable plugins in **Settings → Plugins**. Paseo plugins run as trusted code.
 
 From a source checkout or an extracted release archive, run:
@@ -36,6 +36,10 @@ The plugin preserves the original reply. It adds its own card below it.
 Existing replies are not rewritten. To open an older file, use the **Office
 preview** workspace panel, the **Open Office preview** command, or `/office-preview`.
 Choose a listed file or paste an absolute or workspace-relative path.
+
+On Paseo 0.21.1, the completion hook reads the latest turn. It adds a card
+only for the last assistant reply with the matching turn ID. If the ID is
+missing or a new turn has replaced the reply, open the file from the panel.
 
 Links with spaces work, for example `[Read report](<reports/Reading sample.docx>)`.
 Backtick file references are also detected. External web links are not fetched.
@@ -99,6 +103,30 @@ layout and dark theme. It stores screenshots in ignored `output/`.
 
 Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to use an existing Chromium executable.
 Native device gestures and actual Paseo client acceptance require a live check.
+
+### Check Paseo 0.21.1 offline
+
+Use a Git checkout, Node.js 22.16 or later, npm 10.9.9 and local Chromium.
+The checkout has two independent locks. The private test project in
+`tests/cli` pins the official CLI to 0.21.1 and overrides its Zod dependency
+and SDK peer to 4.6.7. This change applies only to the test project.
+It does not update a Paseo installation.
+
+With the locked packages in the npm cache, run these commands from the root.
+For the first download, omit `--offline` from the two install commands.
+
+```sh
+npm ci --offline --ignore-scripts --no-audit --no-fund
+npm ci --prefix tests/cli --offline --ignore-scripts --no-audit --no-fund
+sh tests/cli/check.sh
+```
+
+The script checks the CLI version, dependency trees, both SDK type checks
+and the archive contents. It runs the official compiler, lifecycle handlers
+and RPC code on the checkout and the extracted package after an offline
+production rebuild. Chromium uses the compiled client and server, a synthetic
+workspace and a test adapter for native UI. Playwright handles requests in
+memory. No daemon is needed. The archive and logs stay in `output/`.
 
 ## Dependencies
 

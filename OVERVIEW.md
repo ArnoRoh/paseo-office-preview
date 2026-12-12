@@ -12,8 +12,8 @@ Word previews show text, basic emphasis, tables and supported embedded images.
 Excel previews show saved cell values, worksheet tabs and row and column paging.
 You can select and copy text. The viewer does not change the source file.
 
-Requires Paseo 0.10.2 or 0.11.x on the daemon and client, with Node.js 22 or later
-on the daemon host. npm is needed to prepare the plugin. No external document
+Requires Paseo 0.10.2 through 0.11.x, or 0.21.1, on the daemon and client.
+The daemon host requires Node.js 22 or later. npm is needed to prepare the plugin. No external document
 service or account is required.
 
 The plugin reads documents only within the selected workspace. Relative paths
