@@ -13,6 +13,7 @@ import { parseDocument } from '../server/reader';
 import { checkZip } from '../server/zip';
 import { wordFixture, workbookFixture, writeFixtures } from './fixtures';
 import contribute from '../index.server';
+import { checkCurrentTurn } from './current-turn';
 import type { PluginServerContext, PluginLifecycleEvents } from '@getpaseo/plugin/server';
 import type { PaseoApi } from '@getpaseo/client';
 
@@ -219,5 +220,14 @@ test('RPC contracts enforce selection bounds and validate real list and preview 
     assert.equal(readPreview.output.parse(result).kind, 'workbook');
     assert.equal(readPreview.output.safeParse({ ...result, rows: [[false]] }).success, false);
     await assert.rejects(previewFile(root, input.path, { ...first, sheet: 2 }), /no longer available/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Paseo 0.21.1 reads only the completed turn and appends one validated preview card', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'office-current-'));
+  try {
+    await writeFixtures(root);
+    await mkdir(path.join(root, 'nested'));
+    await checkCurrentTurn(contribute, root);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
